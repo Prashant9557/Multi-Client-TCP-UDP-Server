@@ -1,73 +1,83 @@
-// ============================================================
-//  TCP Client — Windows Version
-//  Compile: g++ -o client client.cpp -lws2_32 -std=c++17
-//  Run: client.exe
-// ============================================================
+// TCP Chat Client (Linux)
+// Build: g++ -std=c++17 -Wall -Wextra -pthread client.cpp -o client
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <pthread.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#include <windows.h>
+#include <atomic>
+#include <cstdlib>
 #include <iostream>
 #include <string>
-#include <cstring>
 
-#pragma comment(lib, "ws2_32.lib")
+constexpr const char *SERVER_IP = "127.0.0.1";
+constexpr int TCP_PORT = 8080;
+constexpr int BUFFER_SIZE = 1024;
 
-#define SERVER_IP   "127.0.0.1"
-#define TCP_PORT    8080
-#define BUFFER_SIZE 1024
+int sock = -1;
+std::atomic<bool> quitting{false};
 
-SOCKET sock;
-
-// Background thread — server se messages receive karta hai
-DWORD WINAPI receive_messages(LPVOID) {
+// Background thread: prints messages from the server
+void *receive_messages(void *)
+{
     char buffer[BUFFER_SIZE];
-    while (true) {
-        memset(buffer, 0, BUFFER_SIZE);
-        int n = recv(sock, buffer, BUFFER_SIZE - 1, 0);
-        if (n <= 0) {
-            std::cout << "\n[Server se disconnect ho gaye]\n";
-            exit(0);
-        }
-        std::cout << buffer;
+    ssize_t n;
+    while ((n = recv(sock, buffer, sizeof(buffer), 0)) > 0)
+    {
+        std::cout.write(buffer, n);
         std::cout.flush();
     }
-    return 0;
+    if (!quitting)
+    {
+        std::cout << "\n[Disconnected from server]" << std::endl;
+        std::exit(0);
+    }
+    return nullptr;
 }
 
-int main() {
-    WSADATA wsa;
-    WSAStartup(MAKEWORD(2, 2), &wsa);
-
+int main()
+{
     sock = socket(AF_INET, SOCK_STREAM, 0);
-    if (sock == INVALID_SOCKET) {
-        std::cerr << "Socket failed\n";
+    if (sock < 0)
+    {
+        perror("socket");
         return 1;
     }
 
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
-    addr.sin_port   = htons(TCP_PORT);
+    addr.sin_port = htons(TCP_PORT);
     inet_pton(AF_INET, SERVER_IP, &addr.sin_addr);
 
-    if (connect(sock, (sockaddr*)&addr, sizeof(addr)) == SOCKET_ERROR) {
-        std::cerr << "Connect failed — server.exe chal raha hai?\n";
+    if (connect(sock, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) < 0)
+    {
+        perror("connect (is the server running?)");
+        close(sock);
+        return 1;
+    }
+    std::cout << "Connected. Type /quit to exit." << std::endl;
+
+    pthread_t receiver;
+    if (pthread_create(&receiver, nullptr, receive_messages, nullptr) != 0)
+    {
+        std::cerr << "Thread creation failed" << std::endl;
+        close(sock);
         return 1;
     }
 
-    std::cout << "Server se connected! /quit type karo bahar aane ke liye.\n";
-
-    // Background mein receive thread
-    CreateThread(nullptr, 0, receive_messages, nullptr, 0, nullptr);
-
     std::string msg;
-    while (std::getline(std::cin, msg)) {
-        if (msg == "/quit") break;
-        msg += "\n";
-        send(sock, msg.c_str(), (int)msg.size(), 0);
+    while (std::getline(std::cin, msg) && msg != "/quit")
+    {
+        msg += '\n';
+        if (send(sock, msg.c_str(), msg.size(), MSG_NOSIGNAL) < 0)
+            break;
     }
 
-    closesocket(sock);
-    WSACleanup();
+    // Unblock recv, wait for the thread, then close
+    quitting = true;
+    shutdown(sock, SHUT_RDWR);
+    pthread_join(receiver, nullptr);
+    close(sock);
     return 0;
 }
